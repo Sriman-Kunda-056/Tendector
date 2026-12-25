@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "app/static",
+  "rewrites": [
+    { "source": "/data", "destination": "https://tendector-1.onrender.com/data" },
+    { "source": "/upload", "destination": "https://tendector-1.onrender.com/upload" },
+    { "source": "/fetch/:source", "destination": "https://tendector-1.onrender.com/fetch/:source" },
+    { "source": "/extract", "destination": "https://tendector-1.onrender.com/extract" },
+    { "source": "/settings", "destination": "https://tendector-1.onrender.com/settings" },
+    { "source": "/files/:path*", "destination": "https://tendector-1.onrender.com/files/:path*" }
+  ]
+}
