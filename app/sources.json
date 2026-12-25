@@ -1,0 +1,1 @@
+{"eenadu_ap": {"name": "Eenadu, Andhra Pradesh", "command": ["python", "scrapers/eenadu.py", "{date}", "{out}"]}}

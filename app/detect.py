@@ -1,0 +1,100 @@
+"""Find boxed tender notices in e-paper pages -> crops + notices.json
+usage: python detect.py [PAGES_DIR] [OUT_DIR]
+needs: pip install opencv-python pytesseract groq ; Tesseract with tel + eng
+Set GROQ_API_KEY to also get structured fields; without it only crops are made.
+"""
+import os, sys, re, json, base64, shutil, time
+from pathlib import Path
+import cv2, pytesseract
+
+PAGES_DIR = r"D:\decaworks\eenadu_ap_pages"      # used when no arguments are given
+OUT_DIR = r"D:\decaworks\phase2\found"
+TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+MODEL = "qwen/qwen3.8-27b"
+
+if not shutil.which("tesseract") and os.path.exists(TESSERACT):
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT
+
+STRONG = re.compile(r"apeprocurement|DIPR|expression of interest|\bEOI\b|ప్రొక్యూర|టెండర|టెండరు|కొటేష|tender|quotation|e-?auction", re.I)
+DROP = re.compile(r"స్వాధీన|SARFAESI|possession notice|బైబ్యాక్|buyback", re.I)  # bank notices, share buybacks
+
+PROMPT = """Read this newspaper notice (often Telugu) and return only JSON, values in English, null if not printed. Never guess numbers or dates.
+Keys: type (tender/eoi/quotation/not_a_notice), summary (max 25 words), department, office_address, reference_no,
+notice_date, start_date, last_date, opening_date (dates YYYY-MM-DD), value_inr (number, total printed estimate),
+emd_inr, fee_inr, location, works (list of objects: number, description, location, value_inr; one per work listed),
+eligibility, how_to_apply, portal, contact,
+likely_materials (list, your inference of supplies the work needs),
+store_fit (high/medium/low: could a shop selling the store items below supply this work's contractor?),
+store_fit_reason (one sentence)."""
+
+def extract(client, path):
+    data = base64.b64encode(path.read_bytes()).decode()
+    for attempt in range(4):
+        try:
+            r = client.chat.completions.create(
+                model=MODEL, temperature=0, max_completion_tokens=4096,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": PROMPT},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}]}])
+            return json.loads(r.choices[0].message.content)
+        except Exception as e:  # rate limit, network, bad JSON
+            error = str(e)
+            time.sleep(10 * (attempt + 1))
+    return {"error": error}
+
+def boxes(gray):
+    """Bordered rectangles: keep only long horizontal/vertical rules, then take contours."""
+    ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    h = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (120, 1)))
+    v = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 60)))
+    grid = cv2.dilate(h | v, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    cs = cv2.findContours(grid, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]
+    H, W = gray.shape
+    found = []
+    for x, y, w, ht in sorted((cv2.boundingRect(c) for c in cs), key=lambda r: r[2] * r[3]):
+        if w < 250 or ht < 100 or w * ht > 0.3 * W * H:
+            continue
+        # skip near-duplicates (inner/outer edge of one border)
+        if any(abs(x-a) < 15 and abs(y-b) < 15 and abs(w-c) < 30 and abs(ht-d) < 30 for a, b, c, d in found):
+            continue
+        found.append((x, y, w, ht))
+    return found
+
+def main(src, out):
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    pages = sorted(Path(src).rglob("*FULL.png"))
+    if not pages:
+        sys.exit(f"No *FULL.png pages found in {src}")
+    client = None
+    if os.getenv("GROQ_API_KEY"):
+        from groq import Groq
+        client = Groq()
+    results = []
+    for page in pages:
+        img = cv2.imread(str(page)); gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        kept = []
+        for x, y, w, h in boxes(gray):  # smallest first
+            # a bigger box around an already kept notice is a container, not a notice
+            if any(x <= a and y <= b and x+w >= a+c and y+h >= b+d for a, b, c, d in kept):
+                continue
+            big = cv2.resize(gray[y:y+h, x:x+w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            text = pytesseract.image_to_string(big, lang="tel+eng", config="--psm 3")
+            if not STRONG.search(text) or DROP.search(text):
+                continue
+            kept.append((x, y, w, h))
+            name = f"{page.stem}_{x}_{y}.png"
+            crop = out / name
+            cv2.imwrite(str(crop), cv2.resize(img[y:y+h, x:x+w], None, fx=3, fy=3, interpolation=cv2.INTER_LANCZOS4))
+            fields = extract(client, crop) if client else None
+            if fields and fields.get("type") == "not_a_notice":
+                crop.unlink()
+                continue
+            results.append({"page": page.name, "bbox": [x, y, w, h], "image": name,
+                            "fields": fields, "ocr_text": text})
+        print(page.name, len(kept), flush=True)
+    (out / "notices.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    main(args[0] if args else PAGES_DIR, args[1] if len(args) > 1 else OUT_DIR)

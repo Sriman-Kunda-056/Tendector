@@ -1,0 +1,128 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tender desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&family=Noto+Sans+Telugu:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f6f1e7;--card:#fffcf5;--line:#e6dcc8;--ink:#2e2820;--soft:#7a6e5b;--accent:#6f5538;--on:#fffaf0;--tint:#ede4d2}
+[data-theme=dark]{--bg:#141414;--card:#1d1c1a;--line:#302e2a;--ink:#ece6da;--soft:#9d968a;--accent:#d9c6a0;--on:#1b1812;--tint:#252320;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.55 'Schibsted Grotesk','Noto Sans Telugu',system-ui,sans-serif;transition:background .25s,color .25s}
+button,input,select,.btn{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;min-height:40px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;font-weight:500;transition:background .15s,border-color .15s}
+button:hover,.btn:hover{border-color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.main{background:var(--accent);border-color:var(--accent);color:var(--on)}
+header{display:flex;align-items:center;gap:20px;padding:10px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+header b{font-size:18px;font-weight:800}nav{display:flex;gap:4px;margin-right:auto}
+nav button{border:0;background:none;color:var(--soft)}nav button[aria-current=true]{background:var(--tint);color:var(--ink);font-weight:700}
+main{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 20px}
+section{flex:1;min-height:0;display:flex;flex-direction:column;animation:in .25s ease}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}h1{font-size:22px;margin:0 auto 0 0}h2{font-size:19px;line-height:1.35;margin:0 0 12px}
+#msg{margin:0 0 8px;color:var(--accent)}#msg:empty{display:none}#q{flex:1;min-width:180px}
+.chip{border-radius:99px;min-height:34px;padding:4px 14px}.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.desk{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 0fr;transition:grid-template-columns .3s ease}
+.open .desk{grid-template-columns:320px minmax(0,1fr);gap:14px}
+#rows{min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;align-content:start;padding:3px}
+.open #rows{grid-template-columns:1fr}
+.group{grid-column:1/-1;font-size:13px;font-weight:700;color:var(--soft);padding:8px 4px 0}
+.item{display:grid;grid-template-columns:64px 1fr;gap:12px;text-align:left;padding:10px;justify-content:stretch;align-items:start;font-weight:400}
+.item img{width:64px;height:64px;object-fit:cover;object-position:top;border-radius:5px;background:#fff}
+.item b{display:block;line-height:1.35}.item small{display:block;color:var(--soft)}.item[aria-current=true]{background:var(--tint);border-color:var(--accent)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:6px}
+#detail{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;animation:side .3s ease}
+@keyframes side{from{opacity:0;transform:translateX(24px)}}
+.actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;padding:8px;border-bottom:1px solid var(--line)}#back{margin-right:auto}
+.scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.table{background:var(--tint);padding:20px;overflow-x:auto}.table img{display:block;width:100%;max-width:900px;margin:auto;background:#fff;cursor:zoom-in}
+.table.zoom img{width:200%;max-width:none;cursor:zoom-out}
+.body{padding:20px;max-width:900px;margin:auto}dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+dt{font-size:13px;color:var(--soft)}dd{margin:0;font-weight:500;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:700;padding:12px 0;border-top:1px solid var(--line)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;overflow:auto;min-height:0}
+.run{display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}
+@media(max-width:800px){
+ header{padding:8px 14px}header b{margin-right:auto}
+ nav{position:fixed;bottom:0;left:0;right:0;z-index:3;justify-content:space-around;background:var(--card);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+ main{padding:10px 12px calc(62px + env(safe-area-inset-bottom))}
+ .desk,.open .desk{display:flex;flex-direction:column}#rows,.open #rows{flex:1;grid-template-columns:1fr}
+ #detail{position:fixed;inset:0;z-index:5;border:0;border-radius:0}
+ .actions{order:2;border:0;border-top:1px solid var(--line);flex-wrap:nowrap;padding-bottom:calc(8px + env(safe-area-inset-bottom))}.actions>*{flex:1;padding:6px}#back{margin:0}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<header><b>Tender desk</b><nav><button data-tab="notices">Notices</button><button data-tab="checks">Checks</button><button data-tab="settings">Settings</button></nav><button id="theme"></button></header>
+<main><p id="msg" role="status"></p>
+<section data-view="notices">
+ <div class="bar"><h1 id="head">Notices</h1><select id="source" aria-label="Newspaper"></select><button class="main" id="fetch">Get today’s paper</button><input type="date" id="pdate" aria-label="Paper date"><button id="up">Upload zip</button><input type="file" id="file" accept=".zip" hidden></div>
+ <div class="bar"><input id="q" type="search" placeholder="Search place, department, item"><button class="chip" id="nogem">Hide GeM</button><button class="chip" id="mine">My items</button><button class="chip" id="saved">Shortlist</button><button id="read">Read missing details</button></div>
+ <div class="desk"><div id="rows"></div><div id="detail"></div></div>
+</section>
+<section data-view="checks"><div class="bar"><h1>Checks</h1></div><div class="panel" id="runs"></div></section>
+<section data-view="settings"><div class="bar"><h1>Settings</h1></div><div class="panel"><p><label><input type="checkbox" id="auto"> Get every newspaper daily at</label> <input type="time" id="time"></p><p><label>Items your store sells, separated by commas<br><input id="items" style="width:100%"></label></p><button class="main" id="save">Save settings</button></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let D,list=[],cur,tab="notices",filled=false,flags={nogem:true,mine:false,saved:false};
+let stars=[];try{stars=JSON.parse(localStorage.getItem("stars"))||[]}catch{}
+let seen=[];try{seen=JSON.parse(localStorage.getItem("seen"))||[]}catch{}
+const keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+const mark=n=>{if(!seen.includes(n.image)){seen.push(n.image);keep("seen",JSON.stringify(seen))}};
+let theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";try{theme=localStorage.getItem("theme")||theme}catch{}
+function paint(){document.documentElement.dataset.theme=theme;$("theme").textContent=theme=="dark"?"Light mode":"Dark mode"}
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const btn=(x,f,c)=>{const b=el("button",x,c);b.onclick=f;return b};
+const day=s=>s?new Date(s).toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"}):"";
+const money=v=>v?(isNaN(v)?v:"₹"+Number(v).toLocaleString("en-IN")):"";
+const isGem=n=>/\bgem\b|gem\.gov\.in|government e-?\s?marketplace/i.test(n.text+" "+JSON.stringify(n.fields));
+const title=n=>n.fields.summary||"Notice on page "+n.page+" (details not read)";
+const close=()=>{cur=null;draw()};
+function show(){document.querySelectorAll("[data-view]").forEach(s=>s.hidden=s.dataset.view!=tab);document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-current",b.dataset.tab==tab))}
+function step(by){const i=list.indexOf(cur)+by;if(list[i]){cur=list[i];mark(cur);draw();$("rows").querySelector("[aria-current=true]")?.scrollIntoView({block:"nearest"})}}
+function draw(){
+  const q=$("q").value.toLowerCase();
+  list=D.notices.filter(n=>(n.text+JSON.stringify(n.fields)).toLowerCase().includes(q)&&!(flags.nogem&&isGem(n))&&(!flags.mine||n.matched.length)&&(!flags.saved||stars.includes(n.image)));
+  cur=list.find(n=>n.image==cur?.image)||null;
+  for(const k in flags)$(k).setAttribute("aria-pressed",flags[k]);
+  const hidden=flags.nogem?D.notices.filter(isGem).length:0;
+  $("head").textContent=list.length+(list.length==1?" notice":" notices")+(hidden?", "+hidden+" GeM hidden":"");
+  let group="";$("rows").replaceChildren(...list.flatMap(n=>{const b=btn(null,()=>{cur=n;mark(n);draw()},"item"),img=el("img"),t=el("div");img.src=n.image;img.alt="";
+    const head=el("b",(stars.includes(n.image)?"★ ":"")+title(n));if(!seen.includes(n.image))head.prepend(el("span",null,"dot"));t.append(head,el("small",n.paper+", page "+n.page),el("small",n.fields.last_date?"Apply by "+day(n.fields.last_date):n.fields.department||""));
+    b.append(img,t);b.setAttribute("aria-current",n===cur);const g=day(n.paper_date);if(g===group)return[b];group=g;return[el("div",g,"group"),b]}));
+  if(!list.length)$("rows").append(el("p","Nothing to show. Change the filters or get a paper."));
+  detail();
+}
+function detail(){
+  const d=$("detail"),old=d.querySelector(".scroll"),pos=old&&d.dataset.id==cur?.image?old.scrollTop:0;d.replaceChildren();d.hidden=!cur;document.body.classList.toggle("open",!!cur);if(!cur)return;d.dataset.id=cur.image;
+  const f=cur.fields,act=el("div",null,"actions"),box=el("div",null,"table"),img=el("img"),body=el("div",null,"body"),dl=el("dl");
+  const back=btn("Close",close);back.id="back";
+  const a=el("a","Download","btn main");a.href=cur.image;a.download="tender-"+cur.paper_date+"-page"+cur.page+".png";
+  const on=stars.includes(cur.image);
+  act.append(back,btn("Previous",()=>step(-1)),btn("Next",()=>step(1)),btn(on?"★ Saved":"☆ Save",()=>{stars=on?stars.filter(x=>x!=cur.image):[...stars,cur.image];try{localStorage.setItem("stars",JSON.stringify(stars))}catch{}draw()}),a);
+  img.src=cur.image;img.alt="Cutout of the tender notice";img.onclick=()=>box.classList.toggle("zoom");box.append(img);
+  body.append(el("h2",title(cur)));
+  [["Newspaper",cur.paper],["Paper date",day(cur.paper_date)],["Page",cur.page],["Acquired",new Date(cur.acquired).toLocaleString("en-IN")],["Department",f.department],["Reference",f.reference_no],["Notice dated",day(f.notice_date)],["Last date",day(f.last_date)],["Opens",day(f.opening_date)],["Estimated value",money(f.value_inr)],["Deposit (EMD)",money(f.emd_inr)],["Fee",money(f.fee_inr)],["Place",f.location],["Eligibility",f.eligibility],["How to apply",f.how_to_apply],["Portal",f.portal],["Contact",f.contact],["Store fit",f.store_fit&&f.store_fit+". "+(f.store_fit_reason||"")],["Likely materials (AI guess)",[].concat(f.likely_materials||[]).join(", ")]]
+   .forEach(([k,v])=>{if(v){const x=el("div");x.append(el("dt",k),el("dd",v));dl.append(x)}});
+  body.append(dl);
+  if(f.works?.length){const ul=el("ul");ul.append(...f.works.map(w=>el("li",[w.number,w.description,w.location,money(w.value_inr)].filter(Boolean).join(", "))));const more=el("details");more.open=true;more.append(el("summary","Works listed ("+f.works.length+")"),ul);body.append(more)}
+  if(f.error)body.append(el("p","Reading failed: "+f.error));
+  const sc=el("div",null,"scroll");sc.append(box,body);d.append(act,sc);sc.scrollTop=pos;
+}
+let last="";
+async function load(){
+  const raw=await(await fetch("/data")).text();if(raw==last)return;last=raw;D=JSON.parse(raw);
+  const s=$("source"),v=s.value;s.replaceChildren(...Object.entries(D.sources).map(([k,x])=>{const o=el("option",x.name);o.value=k;return o}));if(v)s.value=v;
+  if(!filled){filled=true;$("auto").checked=D.settings.auto;$("time").value=D.settings.time;$("items").value=D.settings.items.join(", ")}
+  $("runs").replaceChildren(...D.runs.map(r=>{const x=el("div",null,"run");x.append(el("b",r.paper+", "+day(r.paper_date)),el("span",r.pages+" pages, "+r.found+" notices"),el("span",r.status+(r.error?": "+r.error:"")));return x}));
+  $("msg").textContent=!D.has_key?"No Groq key, so notice details are not being read.":D.runs[0]?.status=="failed"?"Last check failed. See Checks.":"";
+  draw();
+}
+async function send(url,opt){const r=await fetch(url,opt);if(!r.ok){$("msg").textContent=(await r.json()).detail;return false}last="";await load();return true}
+$("fetch").onclick=async()=>{if(await send("/fetch/"+$("source").value,{method:"POST"})){tab="checks";show()}};
+$("up").onclick=()=>$("file").click();
+$("file").onchange=async()=>{const b=new FormData();b.append("file",$("file").files[0]);b.append("source",$("source").value);b.append("paper_date",$("pdate").value);$("file").value="";if(await send("/upload",{method:"POST",body:b})){tab="checks";show()}};
+$("read").onclick=async()=>{if(await send("/extract",{method:"POST"}))$("msg").textContent="Reading details. This list updates as they arrive."};
+$("save").onclick=async()=>{if(await send("/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto:$("auto").checked,time:$("time").value,items:$("items").value.split(",").map(s=>s.trim()).filter(Boolean)})}))$("msg").textContent="Settings saved"};
+for(const k in flags)$(k).onclick=()=>{flags[k]=!flags[k];draw()};
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;show()});
+$("q").oninput=draw;
+$("theme").onclick=()=>{theme=theme=="dark"?"light":"dark";keep("theme",theme);paint()};paint();
+onkeydown=e=>{if(e.key=="Escape"&&cur)close();if(tab=="notices"&&!/INPUT|SELECT/.test(e.target.tagName)){if(e.key=="ArrowRight")step(1);if(e.key=="ArrowLeft")step(-1)}};
+$("pdate").value=new Date().toLocaleDateString("en-CA");show();load();setInterval(load,8000);
+</script></html>
