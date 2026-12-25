@@ -1,0 +1,9 @@
+.git
+**/.venv*
+**/__pycache__
+**/.env
+**/.env.*
+**/groq_key.txt
+**/groq_api_key.txt
+app/data/
+**/eenadu_ap_pages/
