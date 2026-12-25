@@ -5,7 +5,7 @@ WORKDIR /srv/tendector
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-eng tesseract-ocr-tel \
+        libatomic1 libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-eng tesseract-ocr-tel \
     && rm -rf /var/lib/apt/lists/*
 
 COPY app/requirements.txt ./requirements.txt
