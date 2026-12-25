@@ -56,11 +56,6 @@ def dismiss_all_registration_prompts(context, max_checks: int = 8) -> int:
     return clicked_count
 
 
-TILE_COLUMNS = 2
-TILE_ROWS = 3
-TILE_OVERLAP = 0.12  # 12% overlap between neighbouring tiles
-
-
 def loaded_layer_urls(page):
     return page.evaluate(
         """() => {
@@ -125,51 +120,11 @@ def load_newspaper_image(page, context, previous_urls=None, timeout_ms=60000):
     raise TimeoutError(last_error)
 
 
-def save_full_page_and_cutouts(image, output_dir, page_index, page_label):
-    """Save the complete page and six overlapping native-resolution cutouts."""
-    width, height = image.size
-
-    tile_dir = output_dir / "zoomed_cutouts" / f"page_{page_index:02d}_{page_label}"
-    tile_dir.mkdir(parents=True, exist_ok=True)
-
-    base_w = width / TILE_COLUMNS
-    base_h = height / TILE_ROWS
-    overlap_w = int(base_w * TILE_OVERLAP)
-    overlap_h = int(base_h * TILE_OVERLAP)
-
-    tile_number = 0
-    for row in range(TILE_ROWS):
-        for col in range(TILE_COLUMNS):
-            left = max(0, int(col * base_w) - (overlap_w if col > 0 else 0))
-            top = max(0, int(row * base_h) - (overlap_h if row > 0 else 0))
-            right = min(
-                width,
-                int((col + 1) * base_w) + (
-                    overlap_w if col < TILE_COLUMNS - 1 else 0
-                ),
-            )
-            bottom = min(
-                height,
-                int((row + 1) * base_h) + (
-                    overlap_h if row < TILE_ROWS - 1 else 0
-                ),
-            )
-
-            tile_number += 1
-
-            tile = image.crop((left, top, right, bottom))
-            tile_path = tile_dir / (
-                f"tile_{tile_number:02d}_row_{row+1}_col_{col+1}.png"
-            )
-            tile.save(tile_path, format="PNG", optimize=True)
-            print(
-                f"Saved cutout {tile_number}/"
-                f"{TILE_COLUMNS * TILE_ROWS}: {tile_path}"
-            )
-
+def save_full_page(image, output_dir, page_index, page_label):
+    output_dir.mkdir(parents=True, exist_ok=True)
     full_path = output_dir / f"page_{page_index:02d}_{page_label}_FULL.png"
     image.save(full_path, format="PNG", optimize=True)
-    print(f"Saved complete reference: {full_path} ({width}x{height})")
+    print(f"Saved complete page: {full_path} ({image.width}x{image.height})")
 
 
 def scrape(context, paper_date, output_dir):
@@ -218,7 +173,7 @@ def scrape(context, paper_date, output_dir):
         except TimeoutError as exc:
             raise RuntimeError(f"Eenadu page {number} did not load. {exc}") from exc
         label = "initial" if number == 1 else f"num_{number:02d}"
-        save_full_page_and_cutouts(image, output_dir, number, label)
+        save_full_page(image, output_dir, number, label)
 
     return len(page_indexes)
 

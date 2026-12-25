@@ -16,7 +16,7 @@ Open [Tender Desk](http://127.0.0.1:8000). Use `.env.example` as a reference for
 
 ## Scraper output
 
-The scraper downloads the JPG base and transparent PNG overlay for each newspaper page and composites them. It saves one full-resolution `*FULL.png` and six overlapping PNG tiles in `zoomed_cutouts/` per page. The six tiles are made locally from the composite. The OCR pipeline reads the full-page PNGs. Runs from the web app store pages, notice crops, and metadata under `app/data/runs/`.
+The scraper combines the JPG base and transparent PNG overlay into one full-resolution `*FULL.png` per newspaper page. The OCR pipeline reads those pages and saves crops of detected notices. Open a notice and select **View full newspaper page** to check the crop against its source. Use **Zoom in** to read the page at its original resolution. The web app stores the original pages, notice crops, and run metadata under `app/data/runs/`.
 
 To run the scraper separately, supply the currently published edition date and a destination directory:
 

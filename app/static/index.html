@@ -31,9 +31,12 @@ section{flex:1;min-height:0;display:flex;flex-direction:column;animation:in .25s
 #detail{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;animation:side .3s ease}
 @keyframes side{from{opacity:0;transform:translateX(24px)}}
 .actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;padding:8px;border-bottom:1px solid var(--line)}#back{margin-right:auto}
+.preview-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--line)}
+.preview-controls span{color:var(--soft)}
 .scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .table{background:var(--tint);padding:20px;overflow-x:auto}.table img{display:block;width:100%;max-width:900px;margin:auto;background:#fff;cursor:zoom-in}
 .table.zoom img{width:200%;max-width:none;cursor:zoom-out}
+.table.full-page.zoom img{width:auto;margin:0}
 .body{padding:20px;max-width:900px;margin:auto}dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
 dt{font-size:13px;color:var(--soft)}dd{margin:0;font-weight:500;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:700;padding:12px 0;border-top:1px solid var(--line)}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;overflow:auto;min-height:0}
@@ -89,20 +92,53 @@ function draw(){
   detail();
 }
 function detail(){
-  const d=$("detail"),old=d.querySelector(".scroll"),pos=old&&d.dataset.id==cur?.image?old.scrollTop:0;d.replaceChildren();d.hidden=!cur;document.body.classList.toggle("open",!!cur);if(!cur)return;d.dataset.id=cur.image;
+  const d=$("detail");
+  const sameNotice=d.dataset.id===cur?.image;
+  const oldPreview=sameNotice?d.querySelector(".table"):null;
+  const scrollTop=sameNotice?d.querySelector(".scroll")?.scrollTop||0:0;
+  d.replaceChildren();d.hidden=!cur;document.body.classList.toggle("open",!!cur);if(!cur)return;d.dataset.id=cur.image;
   const f=cur.fields,act=el("div",null,"actions"),box=el("div",null,"table"),img=el("img"),body=el("div",null,"body"),dl=el("dl");
   const back=btn("Close",close);back.id="back";
   const a=el("a","Download","btn main");a.href=cur.image;a.download="tender-"+cur.paper_date+"-page"+cur.page+".png";
   const on=stars.includes(cur.image);
   act.append(back,btn("Previous",()=>step(-1)),btn("Next",()=>step(1)),btn(on?"★ Saved":"☆ Save",()=>{stars=on?stars.filter(x=>x!=cur.image):[...stars,cur.image];try{localStorage.setItem("stars",JSON.stringify(stars))}catch{}draw()}),a);
-  img.src=cur.image;img.alt="Cutout of the tender notice";img.onclick=()=>box.classList.toggle("zoom");box.append(img);
+  const controls=el("div",null,"preview-controls");
+  const sc=el("div",null,"scroll");
+  const {image:cutout,page_image:pageImage,page:pageNumber}=cur;
+  const zoomButton=btn("Zoom in",toggleZoom);
+  const pageButton=btn("View full newspaper page",()=>{
+    setPreview(!box.classList.contains("full-page"),false);
+    sc.scrollTop=0;
+    box.scrollLeft=0;
+  });
+  function toggleZoom(){
+    const zoomed=box.classList.toggle("zoom");
+    zoomButton.textContent=zoomed?"Zoom out":"Zoom in";
+  }
+  function setPreview(fullPage,zoomed){
+    box.classList.toggle("full-page",fullPage);
+    box.classList.toggle("zoom",zoomed);
+    zoomButton.textContent=zoomed?"Zoom out":"Zoom in";
+    pageButton.textContent=fullPage?"Back to notice cutout":"View full newspaper page";
+    img.src=fullPage?pageImage:cutout;
+    img.alt=fullPage?(pageNumber?`Full newspaper page ${pageNumber}`:"Full newspaper page"):"Cutout of the tender notice";
+  }
+  box.id="notice-preview";
+  pageButton.setAttribute("aria-controls",box.id);
+  zoomButton.setAttribute("aria-controls",box.id);
+  controls.append(pageImage?pageButton:el("span","Original newspaper page unavailable"),zoomButton);
+  setPreview(Boolean(pageImage&&oldPreview?.classList.contains("full-page")),oldPreview?.classList.contains("zoom")||false);
+  img.onclick=toggleZoom;
+  box.append(img);
   body.append(el("h2",title(cur)));
   [["Newspaper",cur.paper],["Paper date",day(cur.paper_date)],["Page",cur.page],["Acquired",new Date(cur.acquired).toLocaleString("en-IN")],["Department",f.department],["Reference",f.reference_no],["Notice dated",day(f.notice_date)],["Last date",day(f.last_date)],["Opens",day(f.opening_date)],["Estimated value",money(f.value_inr)],["Deposit (EMD)",money(f.emd_inr)],["Fee",money(f.fee_inr)],["Place",f.location],["Eligibility",f.eligibility],["How to apply",f.how_to_apply],["Portal",f.portal],["Contact",f.contact],["Store fit",f.store_fit&&f.store_fit+". "+(f.store_fit_reason||"")],["Likely materials (AI guess)",[].concat(f.likely_materials||[]).join(", ")]]
    .forEach(([k,v])=>{if(v){const x=el("div");x.append(el("dt",k),el("dd",v));dl.append(x)}});
   body.append(dl);
   if(f.works?.length){const ul=el("ul");ul.append(...f.works.map(w=>el("li",[w.number,w.description,w.location,money(w.value_inr)].filter(Boolean).join(", "))));const more=el("details");more.open=true;more.append(el("summary","Works listed ("+f.works.length+")"),ul);body.append(more)}
   if(f.error)body.append(el("p","Reading failed: "+f.error));
-  const sc=el("div",null,"scroll");sc.append(box,body);d.append(act,sc);sc.scrollTop=pos;
+  sc.append(box,body);d.append(act,controls,sc);
+  sc.scrollTop=scrollTop;
+  box.scrollLeft=oldPreview?.scrollLeft||0;
 }
 let last="";
 async function load(){

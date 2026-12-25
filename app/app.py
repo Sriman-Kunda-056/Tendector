@@ -2,6 +2,7 @@
 import json, os, re, shutil, subprocess, sys, threading, time, zipfile
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import quote
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -106,7 +107,20 @@ def data():
     for path in sorted(RUNS.glob("*/run.json"), reverse=True):
         run, info = path.parent.name, read(path, {})
         runs.append(info)
-        for n in read(path.parent / "found" / "notices.json", []):
+        saved_notices = read(path.parent / "found" / "notices.json", [])
+        if not saved_notices:
+            continue
+        pages_dir = path.parent / "pages"
+        page_paths = set()
+        legacy_pages = {}
+        for page_file in pages_dir.rglob("*FULL.png"):
+            if not page_file.is_file():
+                continue
+            relative_path = page_file.relative_to(pages_dir).as_posix()
+            page_paths.add(relative_path)
+            # Older notices only stored the basename. Use it when the match is unique.
+            legacy_pages[page_file.name] = None if page_file.name in legacy_pages else relative_path
+        for n in saved_notices:
             key = re.sub(r"\W+", "", n["ocr_text"]).lower()
             if key in seen:
                 continue
@@ -114,8 +128,10 @@ def data():
             f = n.get("fields") or {}
             text = f"{f.get('work_description') or ''} {n['ocr_text']}".lower()
             m = re.search(r"page_(\d+)", n["page"])
+            page_path = n.get("page_path") or legacy_pages.get(n["page"])
             notices.append({**info, "page": int(m[1]) if m else None, "fields": f, "text": text,
-                            "image": f"/files/{run}/found/{n['image']}",
+                            "image": f"/files/{run}/found/{quote(n['image'])}",
+                            "page_image": f"/files/{run}/pages/{quote(page_path)}" if page_path in page_paths else None,
                             "matched": [w for w in words if w.lower() in text]})
     return {"runs": runs, "notices": notices, "sources": sources(), "settings": settings(), "has_key": bool(os.getenv("GROQ_API_KEY"))}
 

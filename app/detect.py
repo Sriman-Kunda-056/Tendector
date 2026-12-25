@@ -4,6 +4,7 @@ needs: pip install opencv-python pytesseract groq ; Tesseract with tel + eng
 Set GROQ_API_KEY to also get structured fields; without it only crops are made.
 """
 import os, sys, re, json, base64, shutil, time
+from collections import Counter
 from pathlib import Path
 import cv2, pytesseract
 
@@ -62,8 +63,9 @@ def boxes(gray):
     return found
 
 def main(src, out):
+    src = Path(src)
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
-    pages = sorted(Path(src).rglob("*FULL.png"))
+    pages = sorted(src.rglob("*FULL.png"))
     if not pages:
         sys.exit(f"No *FULL.png pages found in {src}")
     client = None
@@ -71,7 +73,10 @@ def main(src, out):
         from groq import Groq
         client = Groq()
     results = []
+    page_name_counts = Counter(page.name for page in pages)
     for page in pages:
+        page_path = page.relative_to(src)
+        crop_dir = out / page_path.parent if page_name_counts[page.name] > 1 else out
         img = cv2.imread(str(page)); gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         kept = []
         for x, y, w, h in boxes(gray):  # smallest first
@@ -84,13 +89,15 @@ def main(src, out):
                 continue
             kept.append((x, y, w, h))
             name = f"{page.stem}_{x}_{y}.png"
-            crop = out / name
+            crop = crop_dir / name
+            crop_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(crop), cv2.resize(img[y:y+h, x:x+w], None, fx=3, fy=3, interpolation=cv2.INTER_LANCZOS4))
             fields = extract(client, crop) if client else None
             if fields and fields.get("type") == "not_a_notice":
                 crop.unlink()
                 continue
-            results.append({"page": page.name, "bbox": [x, y, w, h], "image": name,
+            results.append({"page": page.name, "page_path": page_path.as_posix(),
+                            "bbox": [x, y, w, h], "image": crop.relative_to(out).as_posix(),
                             "fields": fields, "ocr_text": text})
         print(page.name, len(kept), flush=True)
     (out / "notices.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
