@@ -25,7 +25,8 @@ async def lifespan(app):
     for path in RUNS.glob("*/run.json"):
         info = read(path, {})
         if info.get("status") in ACTIVE_STATUSES:
-            info.update(status="failed", error="The server stopped before this check finished. Start a new check to retry.")
+            info.update(status="failed", pages=count_pages(path.parent),
+                        error="The server stopped before this check finished. Start a new check to retry.")
             write(path, info)
             logger.warning("Marked interrupted check %s as failed", path.parent.name)
     if __name__ == "__main__":
@@ -100,6 +101,10 @@ def run_stage(command, timeout, **env):
         raise RuntimeError(reason)
 
 
+def count_pages(run):
+    return sum(path.is_file() for path in (run / "pages").rglob("*FULL.png"))
+
+
 def process(run, info, fetch_key):
     with lock:
         def save(**updates):
@@ -117,7 +122,7 @@ def process(run, info, fetch_key):
                 if cmd[0] == "python":
                     cmd[0] = sys.executable
                 run_stage(cmd, timeout=1800)
-            save(status="reading", pages=len(list((run / "pages").rglob("*FULL.png"))))
+            save(status="reading", pages=count_pages(run))
             logger.info("Check %s started OCR for %s pages", run.name, info["pages"])
             run_stage(
                 [sys.executable, "-u", "detect.py", str(run / "pages"), str(run / "found")],
@@ -127,10 +132,11 @@ def process(run, info, fetch_key):
             logger.info("Check %s finished with %s notices", run.name, info["found"])
         except subprocess.TimeoutExpired as exc:
             logger.warning("Check %s timed out while %s", run.name, info["status"])
-            save(status="failed", error=f"Check timed out while {info['status']} after {exc.timeout // 60} minutes.")
+            save(status="failed", pages=count_pages(run),
+                 error=f"Check timed out while {info['status']} after {exc.timeout // 60} minutes.")
         except Exception as exc:
             logger.error("Check %s failed while %s: %s", run.name, info["status"], exc)
-            save(status="failed", error=str(exc))
+            save(status="failed", pages=count_pages(run), error=str(exc))
         finally:
             if fetch_key is not None:
                 with fetch_lock:
@@ -167,6 +173,8 @@ def data(response: Response):
         run, info = path.parent.name, read(path, {})
         if not info:
             continue
+        if info.get("status") == "downloading":
+            info["pages"] = count_pages(path.parent)
         runs.append({**info, "id": run})
         saved_notices = read(path.parent / "found" / "notices.json", [])
         if not saved_notices:

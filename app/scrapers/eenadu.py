@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 EPAPER_URL = "https://epaper.eenadu.net/"
 OUTPUT_DIR = Path("eenadu_ap_pages")
+BATCH_SIZE = 10
 VIEWER_LAYER = re.compile(r"^https://[^/]+/Eenadu/\d{4}/\d{2}/\d{2}/[^?]+_hr\.(?:jpe?g|png)(?:\?.*)?$", re.I)
 VIEWER_PLACEHOLDER = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="48"/>'
 
@@ -63,9 +64,7 @@ def dismiss_all_registration_prompts(context, max_checks: int = 8) -> int:
     return clicked_count
 
 
-def loaded_layer_urls(page):
-    return page.evaluate(
-        """() => {
+LAYER_URLS = """() => {
             const layers = ['imgmain1', 'imgmain2'].map(id => document.getElementById(id));
             if (!layers.every(img => img?.complete && img.naturalWidth && img.naturalHeight)) {
                 return null;
@@ -79,7 +78,6 @@ def loaded_layer_urls(page):
             }
             return [baseUrl.href, overlayUrl.href];
         }"""
-    )
 
 
 def download_page_layers(page, context, destinations, previous_urls=None, timeout_ms=60000):
@@ -90,7 +88,7 @@ def download_page_layers(page, context, destinations, previous_urls=None, timeou
     last_error = "The viewer has no matching, loaded pair of JPG and PNG layers."
     while time.monotonic() < deadline:
         try:
-            urls = loaded_layer_urls(page)
+            urls = page.evaluate(LAYER_URLS)
             if urls and urls != previous_urls:
                 for url, destination in zip(urls, destinations):
                     remaining_ms = int((deadline - time.monotonic()) * 1000)
@@ -103,7 +101,7 @@ def download_page_layers(page, context, destinations, previous_urls=None, timeou
                         destination.write_bytes(response.body())
                     finally:
                         response.dispose()
-                if loaded_layer_urls(page) != urls:
+                if page.evaluate(LAYER_URLS) != urls:
                     last_error = "The viewer changed pages during the layer download."
                 else:
                     return urls
@@ -132,11 +130,13 @@ def save_full_page(base_path, overlay_path, output_dir, page_index, page_label):
         with base.convert("RGB") as image, overlay.convert("RGBA") as rgba:
             with rgba.getchannel("A") as alpha:
                 image.paste(rgba, mask=alpha)
-            image.save(full_path, format="PNG")
+            pending = full_path.with_suffix(".tmp")
+            image.save(pending, format="PNG")
+            pending.replace(full_path)
             print(f"Saved complete page: {full_path} ({image.width}x{image.height})", flush=True)
 
 
-def scrape(context, paper_date, layer_dir):
+def open_viewer(context, paper_date):
     page = context.new_page()
     print(f"Opening {EPAPER_URL} for {paper_date} ...")
     response = page.goto(EPAPER_URL, wait_until="domcontentloaded", timeout=60000)
@@ -172,15 +172,27 @@ def scrape(context, paper_date, layer_dir):
             page_indexes.append((int(match[1]), index))
     if not page_indexes or [number for number, _ in page_indexes] != list(range(1, len(page_indexes) + 1)):
         raise RuntimeError("Eenadu's page menu does not list a consecutive set of pages starting at 1.")
+    return page, menu, page_indexes
 
+
+def download_batch(context, paper_date, layer_dir, saved, expected_total):
+    page, menu, page_indexes = open_viewer(context, paper_date)
+    total = len(page_indexes)
+    if expected_total is not None and total != expected_total:
+        raise RuntimeError(f"Eenadu's page count changed from {expected_total} to {total} between batches.")
+    batch = page_indexes[saved:saved + BATCH_SIZE]
+    print(f"Downloading batch {batch[0][0]:02d}–{batch[-1][0]:02d} of {total:02d}.", flush=True)
     previous_urls = None
     downloaded = []
-    for number, index in page_indexes:
-        print(f"Loading newspaper page {number:02d} of {len(page_indexes):02d} ...", flush=True)
+    for number, index in batch:
+        print(f"Loading newspaper page {number:02d} of {total:02d} ...", flush=True)
         base = layer_dir / f"{number}.jpg"
         overlay = layer_dir / f"{number}.png"
         try:
             if menu.evaluate("select => select.selectedIndex") != index:
+                if previous_urls is None:
+                    # A fresh viewer starts at page one. Ignore its image pair after jumping ahead.
+                    previous_urls = page.wait_for_function(LAYER_URLS, timeout=20000).json_value()
                 menu.select_option(index=index, timeout=15000)
             previous_urls = download_page_layers(page, context, (base, overlay), previous_urls)
         except TimeoutError as exc:
@@ -188,7 +200,7 @@ def scrape(context, paper_date, layer_dir):
         label = "initial" if number == 1 else f"num_{number:02d}"
         downloaded.append((base, overlay, number, label))
 
-    return downloaded
+    return downloaded, total
 
 
 def main():
@@ -205,20 +217,23 @@ def main():
         parser.exit(1, f"Eenadu dependencies are missing ({exc}). Install the app's requirements.txt.\n")
 
     try:
-        with TemporaryDirectory(prefix="eenadu-") as layer_dir, sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=not args.headed)
-            try:
-                context = browser.new_context(viewport={"width": 1366, "height": 900})
-                if not args.headed:
-                    context.route(VIEWER_LAYER, replace_browser_layer)
-                downloaded = scrape(context, args.date, Path(layer_dir))
-            finally:
-                browser.close()
-            print(f"Downloaded {len(downloaded)} page pairs. Chromium closed. Combining image layers.", flush=True)
-            for base, overlay, number, label in downloaded:
-                save_full_page(base, overlay, args.out, number, label)
-                base.unlink()
-                overlay.unlink()
+        saved, total = 0, None
+        while total is None or saved < total:
+            with TemporaryDirectory(prefix="eenadu-") as layer_dir:
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=not args.headed)
+                    try:
+                        context = browser.new_context(viewport={"width": 1366, "height": 900})
+                        if not args.headed:
+                            context.route(VIEWER_LAYER, replace_browser_layer)
+                        downloaded, total = download_batch(context, args.date, Path(layer_dir), saved, total)
+                    finally:
+                        browser.close()
+                print(f"Chromium closed. Saving {len(downloaded)} downloaded pages.", flush=True)
+                for base, overlay, number, label in downloaded:
+                    save_full_page(base, overlay, args.out, number, label)
+                    saved += 1
+                print(f"Saved {saved} of {total} pages to disk.", flush=True)
     except Exception as exc:
         message = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         if "Executable doesn't exist" in message:
@@ -226,7 +241,7 @@ def main():
         print(f"Eenadu scraper failed: {message}", file=sys.stderr)
         return 1
 
-    print(f"Saved {len(downloaded)} confirmed newspaper page(s) in {args.out}.")
+    print(f"Saved {saved} confirmed newspaper page(s) in {args.out}.")
     return 0
 
 
