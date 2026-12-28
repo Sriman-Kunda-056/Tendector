@@ -8,6 +8,13 @@ from tempfile import TemporaryDirectory
 
 EPAPER_URL = "https://epaper.eenadu.net/"
 OUTPUT_DIR = Path("eenadu_ap_pages")
+VIEWER_LAYER = re.compile(r"^https://[^/]+/Eenadu/\d{4}/\d{2}/\d{2}/[^?]+_hr\.(?:jpe?g|png)(?:\?.*)?$", re.I)
+VIEWER_PLACEHOLDER = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="48"/>'
+
+
+def replace_browser_layer(route):
+    # Keep the viewer's image load events while downloading the originals through context.request.
+    route.fulfill(content_type="image/svg+xml", body=VIEWER_PLACEHOLDER)
 
 
 def click_skip_on_page(page) -> bool:
@@ -66,8 +73,7 @@ def loaded_layer_urls(page):
             const [base, overlay] = layers;
             const baseUrl = new URL(base.currentSrc);
             const overlayUrl = new URL(overlay.currentSrc);
-            if (base.naturalWidth !== overlay.naturalWidth || base.naturalHeight !== overlay.naturalHeight ||
-                baseUrl.origin !== overlayUrl.origin ||
+            if (baseUrl.origin !== overlayUrl.origin ||
                 baseUrl.pathname.replace(/\\.jpe?g$/i, '') !== overlayUrl.pathname.replace(/\\.png$/i, '')) {
                 return null;
             }
@@ -150,6 +156,7 @@ def scrape(context, paper_date, layer_dir):
             f"Requested edition {paper_date}, but Eenadu currently offers {published_date}."
         )
 
+    print(f"Opening the Andhra Pradesh viewer for {published_date} ...", flush=True)
     edition.click(timeout=15000)
     dismiss_all_registration_prompts(context, max_checks=8)
     page = context.pages[-1]
@@ -202,6 +209,8 @@ def main():
             browser = playwright.chromium.launch(headless=not args.headed)
             try:
                 context = browser.new_context(viewport={"width": 1366, "height": 900})
+                if not args.headed:
+                    context.route(VIEWER_LAYER, replace_browser_layer)
                 downloaded = scrape(context, args.date, Path(layer_dir))
             finally:
                 browser.close()
