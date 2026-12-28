@@ -52,13 +52,13 @@ dt{font-size:13px;color:var(--soft)}dd{margin:0;font-weight:500;overflow-wrap:an
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <header><b>Tender desk</b><nav><button data-tab="notices">Notices</button><button data-tab="checks">Checks</button><button data-tab="settings">Settings</button></nav><button id="theme"></button></header>
-<main><p id="msg" role="status"></p>
+<main><p id="connection" role="status" hidden></p><p id="msg" role="status"></p>
 <section data-view="notices">
  <div class="bar"><h1 id="head">Notices</h1><select id="source" aria-label="Newspaper"></select><button class="main" id="fetch">Get today’s paper</button><input type="date" id="pdate" aria-label="Paper date"><button id="up">Upload zip</button><input type="file" id="file" accept=".zip" hidden></div>
  <div class="bar"><input id="q" type="search" placeholder="Search place, department, item"><button class="chip" id="nogem">Hide GeM</button><button class="chip" id="mine">My items</button><button class="chip" id="saved">Shortlist</button><button id="read">Read missing details</button></div>
  <div class="desk"><div id="rows"></div><div id="detail"></div></div>
 </section>
-<section data-view="checks"><div class="bar"><h1>Checks</h1></div><div class="panel" id="runs"></div></section>
+<section data-view="checks"><div class="bar"><h1>Checks</h1></div><div class="panel" id="runs">Loading checks…</div></section>
 <section data-view="settings"><div class="bar"><h1>Settings</h1></div><div class="panel"><p><label><input type="checkbox" id="auto"> Get every newspaper daily at</label> <input type="time" id="time"></p><p><label>Items your store sells, separated by commas<br><input id="items" style="width:100%"></label></p><button class="main" id="save">Save settings</button></div></section>
 </main>
 <script>
@@ -79,6 +79,7 @@ const close=()=>{cur=null;draw()};
 function show(){document.querySelectorAll("[data-view]").forEach(s=>s.hidden=s.dataset.view!=tab);document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-current",b.dataset.tab==tab))}
 function step(by){const i=list.indexOf(cur)+by;if(list[i]){cur=list[i];mark(cur);draw();$("rows").querySelector("[aria-current=true]")?.scrollIntoView({block:"nearest"})}}
 function draw(){
+  if(!D)return;
   const q=$("q").value.toLowerCase();
   list=D.notices.filter(n=>(n.text+JSON.stringify(n.fields)).toLowerCase().includes(q)&&!(flags.nogem&&isGem(n))&&(!flags.mine||n.matched.length)&&(!flags.saved||stars.includes(n.image)));
   cur=list.find(n=>n.image==cur?.image)||null;
@@ -140,17 +141,82 @@ function detail(){
   sc.scrollTop=scrollTop;
   box.scrollLeft=oldPreview?.scrollLeft||0;
 }
-let last="";
+let last="", loadVersion=0, settledVersion=0, pendingFetch="";
+try{pendingFetch=localStorage.getItem("pendingFetch")||""}catch{}
+function drawChecks(){
+  const pending=D.runs.find(r=>r.id===pendingFetch);
+  const missing=pendingFetch&&!pending;
+  if(pending&&["done","failed"].includes(pending.status)){
+    pendingFetch="";
+    keep("pendingFetch","");
+  }
+  const rows=D.runs.map(r=>{
+    const row=el("div",null,"run");
+    row.append(el("b",r.paper+", "+day(r.paper_date)),el("span",r.pages+" pages, "+r.found+" notices"),el("span",r.status+(r.error?": "+r.error:"")));
+    return row;
+  });
+  if(missing)rows.unshift(el("p","The server no longer has the last paper check. If it restarted while the check was running, use Get today’s paper to try again."));
+  if(!rows.length)rows.push(el("p","No checks yet. Get today’s paper or upload a ZIP from Notices."));
+  $("runs").replaceChildren(...rows);
+}
 async function load(){
-  const raw=await(await fetch("/data")).text();if(raw==last)return;last=raw;D=JSON.parse(raw);
+  const version=++loadVersion;
+  let raw, next;
+  try{
+    const response=await fetch("/data",{cache:"no-store",signal:AbortSignal.timeout(30000)});
+    if(!response.ok)throw new Error("HTTP "+response.status);
+    raw=await response.text();
+    if(version<settledVersion)return;
+    if(raw!==last)next=JSON.parse(raw);
+  }catch{
+    if(version<settledVersion)return;
+    settledVersion=version;
+    $("connection").textContent="The server is unavailable. Retrying automatically…";
+    $("connection").hidden=false;
+    if(!D)$("runs").textContent="Waiting for the server…";
+    return;
+  }
+  settledVersion=version;
+  $("connection").hidden=true;
+  if(!next){drawChecks();return}
+  last=raw;D=next;
   const s=$("source"),v=s.value;s.replaceChildren(...Object.entries(D.sources).map(([k,x])=>{const o=el("option",x.name);o.value=k;return o}));if(v)s.value=v;
   if(!filled){filled=true;$("auto").checked=D.settings.auto;$("time").value=D.settings.time;$("items").value=D.settings.items.join(", ")}
-  $("runs").replaceChildren(...D.runs.map(r=>{const x=el("div",null,"run");x.append(el("b",r.paper+", "+day(r.paper_date)),el("span",r.pages+" pages, "+r.found+" notices"),el("span",r.status+(r.error?": "+r.error:"")));return x}));
-  $("msg").textContent=!D.has_key?"No Groq key, so notice details are not being read.":D.runs[0]?.status=="failed"?"Last check failed. See Checks.":"";
+  drawChecks();
+  $("msg").textContent=D.runs[0]?.status=="failed"?"Last check failed. See Checks.":!D.has_key?"No Groq key, so notice details are not being read.":"";
   draw();
 }
-async function send(url,opt){const r=await fetch(url,opt);if(!r.ok){$("msg").textContent=(await r.json()).detail;return false}last="";await load();return true}
-$("fetch").onclick=async()=>{if(await send("/fetch/"+$("source").value,{method:"POST"})){tab="checks";show()}};
+async function send(url,opt,onSuccess){
+  try{
+    const response=await fetch(url,opt);
+    if(!response.ok){
+      const failure=await response.json().catch(()=>null);
+      throw new Error(failure?.detail||"Request failed (HTTP "+response.status+"). Try again.");
+    }
+    if(onSuccess)onSuccess(await response.json());
+  }catch(error){
+    $("msg").textContent=error.message;
+    return false;
+  }
+  settledVersion=loadVersion+1;
+  last="";
+  await load();
+  return true;
+}
+$("fetch").onclick=async()=>{
+  const source=$("source").value;
+  if(!source)return;
+  $("fetch").disabled=true;
+  try{
+    await send("/fetch/"+source,{method:"POST"},run=>{
+      if(run?.id){
+        pendingFetch=run.id;
+        keep("pendingFetch",pendingFetch);
+      }
+      tab="checks";show();
+    });
+  }finally{$("fetch").disabled=false}
+};
 $("up").onclick=()=>$("file").click();
 $("file").onchange=async()=>{const b=new FormData();b.append("file",$("file").files[0]);b.append("source",$("source").value);b.append("paper_date",$("pdate").value);$("file").value="";if(await send("/upload",{method:"POST",body:b})){tab="checks";show()}};
 $("read").onclick=async()=>{if(await send("/extract",{method:"POST"}))$("msg").textContent="Reading details. This list updates as they arrive."};

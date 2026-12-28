@@ -3,8 +3,8 @@ import re
 import sys
 import time
 from datetime import date, datetime
-from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 EPAPER_URL = "https://epaper.eenadu.net/"
 OUTPUT_DIR = Path("eenadu_ap_pages")
@@ -76,9 +76,8 @@ def loaded_layer_urls(page):
     )
 
 
-def load_newspaper_image(page, context, previous_urls=None, timeout_ms=60000):
-    """Wait for both image layers to refer to the same new newspaper page."""
-    from PIL import Image
+def download_page_layers(page, context, destinations, previous_urls=None, timeout_ms=60000):
+    """Download a matched pair without decoding a second copy alongside Chromium."""
     from playwright.sync_api import Error as PlaywrightError
 
     deadline = time.monotonic() + timeout_ms / 1000
@@ -87,8 +86,7 @@ def load_newspaper_image(page, context, previous_urls=None, timeout_ms=60000):
         try:
             urls = loaded_layer_urls(page)
             if urls and urls != previous_urls:
-                layers = []
-                for url in urls:
+                for url, destination in zip(urls, destinations):
                     remaining_ms = int((deadline - time.monotonic()) * 1000)
                     if remaining_ms <= 0:
                         raise TimeoutError("The layer downloads exceeded the page timeout.")
@@ -96,16 +94,13 @@ def load_newspaper_image(page, context, previous_urls=None, timeout_ms=60000):
                     try:
                         if not response.ok:
                             raise OSError(f"Image layer returned HTTP {response.status}.")
-                        with Image.open(BytesIO(response.body())) as layer:
-                            layers.append(layer.convert("RGBA"))
+                        destination.write_bytes(response.body())
                     finally:
                         response.dispose()
                 if loaded_layer_urls(page) != urls:
                     last_error = "The viewer changed pages during the layer download."
-                elif layers[0].size != layers[1].size:
-                    last_error = f"The downloaded layer dimensions differ: {layers[0].size} and {layers[1].size}."
                 else:
-                    return Image.alpha_composite(*layers).convert("RGB"), urls
+                    return urls
             elif urls:
                 last_error = "The viewer is still displaying the previous page."
         except (OSError, PlaywrightError) as exc:
@@ -120,14 +115,22 @@ def load_newspaper_image(page, context, previous_urls=None, timeout_ms=60000):
     raise TimeoutError(last_error)
 
 
-def save_full_page(image, output_dir, page_index, page_label):
+def save_full_page(base_path, overlay_path, output_dir, page_index, page_label):
+    from PIL import Image
+
     output_dir.mkdir(parents=True, exist_ok=True)
     full_path = output_dir / f"page_{page_index:02d}_{page_label}_FULL.png"
-    image.save(full_path, format="PNG", optimize=True)
-    print(f"Saved complete page: {full_path} ({image.width}x{image.height})")
+    with Image.open(base_path) as base, Image.open(overlay_path) as overlay:
+        if base.format != "JPEG" or overlay.format != "PNG" or base.size != overlay.size:
+            raise ValueError(f"Eenadu page {page_index} has invalid or mismatched image layers.")
+        with base.convert("RGB") as image, overlay.convert("RGBA") as rgba:
+            with rgba.getchannel("A") as alpha:
+                image.paste(rgba, mask=alpha)
+            image.save(full_path, format="PNG")
+            print(f"Saved complete page: {full_path} ({image.width}x{image.height})", flush=True)
 
 
-def scrape(context, paper_date, output_dir):
+def scrape(context, paper_date, layer_dir):
     page = context.new_page()
     print(f"Opening {EPAPER_URL} for {paper_date} ...")
     response = page.goto(EPAPER_URL, wait_until="domcontentloaded", timeout=60000)
@@ -164,18 +167,21 @@ def scrape(context, paper_date, output_dir):
         raise RuntimeError("Eenadu's page menu does not list a consecutive set of pages starting at 1.")
 
     previous_urls = None
+    downloaded = []
     for number, index in page_indexes:
-        print(f"Loading newspaper page {number:02d} of {len(page_indexes):02d} ...")
+        print(f"Loading newspaper page {number:02d} of {len(page_indexes):02d} ...", flush=True)
+        base = layer_dir / f"{number}.jpg"
+        overlay = layer_dir / f"{number}.png"
         try:
             if menu.evaluate("select => select.selectedIndex") != index:
                 menu.select_option(index=index, timeout=15000)
-            image, previous_urls = load_newspaper_image(page, context, previous_urls)
+            previous_urls = download_page_layers(page, context, (base, overlay), previous_urls)
         except TimeoutError as exc:
             raise RuntimeError(f"Eenadu page {number} did not load. {exc}") from exc
         label = "initial" if number == 1 else f"num_{number:02d}"
-        save_full_page(image, output_dir, number, label)
+        downloaded.append((base, overlay, number, label))
 
-    return len(page_indexes)
+    return downloaded
 
 
 def main():
@@ -192,13 +198,18 @@ def main():
         parser.exit(1, f"Eenadu dependencies are missing ({exc}). Install the app's requirements.txt.\n")
 
     try:
-        with sync_playwright() as playwright:
+        with TemporaryDirectory(prefix="eenadu-") as layer_dir, sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=not args.headed)
             try:
                 context = browser.new_context(viewport={"width": 1366, "height": 900})
-                count = scrape(context, args.date, args.out)
+                downloaded = scrape(context, args.date, Path(layer_dir))
             finally:
                 browser.close()
+            print(f"Downloaded {len(downloaded)} page pairs. Chromium closed. Combining image layers.", flush=True)
+            for base, overlay, number, label in downloaded:
+                save_full_page(base, overlay, args.out, number, label)
+                base.unlink()
+                overlay.unlink()
     except Exception as exc:
         message = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         if "Executable doesn't exist" in message:
@@ -206,7 +217,7 @@ def main():
         print(f"Eenadu scraper failed: {message}", file=sys.stderr)
         return 1
 
-    print(f"Saved {count} confirmed newspaper page(s) in {args.out}.")
+    print(f"Saved {len(downloaded)} confirmed newspaper page(s) in {args.out}.")
     return 0
 
 

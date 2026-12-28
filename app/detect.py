@@ -6,15 +6,11 @@ Set GROQ_API_KEY to also get structured fields; without it only crops are made.
 import os, sys, re, json, base64, shutil, time
 from collections import Counter
 from pathlib import Path
-import cv2, pytesseract
 
 PAGES_DIR = r"D:\decaworks\eenadu_ap_pages"      # used when no arguments are given
 OUT_DIR = r"D:\decaworks\phase2\found"
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 MODEL = "qwen/qwen3.8-27b"
-
-if not shutil.which("tesseract") and os.path.exists(TESSERACT):
-    pytesseract.pytesseract.tesseract_cmd = TESSERACT
 
 STRONG = re.compile(r"apeprocurement|DIPR|expression of interest|\bEOI\b|ప్రొక్యూర|టెండర|టెండరు|కొటేష|tender|quotation|e-?auction", re.I)
 DROP = re.compile(r"స్వాధీన|SARFAESI|possession notice|బైబ్యాక్|buyback", re.I)  # bank notices, share buybacks
@@ -28,7 +24,11 @@ likely_materials (list, your inference of supplies the work needs),
 store_fit (high/medium/low: could a shop selling the store items below supply this work's contractor?),
 store_fit_reason (one sentence)."""
 
-def extract(client, path):
+def store_prompt(items):
+    return PROMPT + "\nStore items: " + items if items else PROMPT
+
+
+def extract(client, path, prompt=PROMPT):
     data = base64.b64encode(path.read_bytes()).decode()
     for attempt in range(4):
         try:
@@ -36,7 +36,7 @@ def extract(client, path):
                 model=MODEL, temperature=0, max_completion_tokens=4096,
                 response_format={"type": "json_object"},
                 messages=[{"role": "user", "content": [
-                    {"type": "text", "text": PROMPT},
+                    {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}]}])
             return json.loads(r.choices[0].message.content)
         except Exception as e:  # rate limit, network, bad JSON
@@ -46,11 +46,15 @@ def extract(client, path):
 
 def boxes(gray):
     """Bordered rectangles: keep only long horizontal/vertical rules, then take contours."""
+    import cv2
+
     ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
     h = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (120, 1)))
     v = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 60)))
-    grid = cv2.dilate(h | v, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
-    cs = cv2.findContours(grid, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]
+    cv2.bitwise_or(h, v, dst=ink)
+    del h, v
+    cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), dst=ink)
+    cs = cv2.findContours(ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]
     H, W = gray.shape
     found = []
     for x, y, w, ht in sorted((cv2.boundingRect(c) for c in cs), key=lambda r: r[2] * r[3]):
@@ -63,6 +67,12 @@ def boxes(gray):
     return found
 
 def main(src, out):
+    import cv2
+    import pytesseract
+
+    if not shutil.which("tesseract") and os.path.exists(TESSERACT):
+        pytesseract.pytesseract.tesseract_cmd = TESSERACT
+    cv2.setNumThreads(1)
     src = Path(src)
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     pages = sorted(src.rglob("*FULL.png"))
@@ -73,11 +83,15 @@ def main(src, out):
         from groq import Groq
         client = Groq()
     results = []
+    prompt = store_prompt(os.getenv("TENDER_STORE_ITEMS"))
     page_name_counts = Counter(page.name for page in pages)
     for page in pages:
         page_path = page.relative_to(src)
         crop_dir = out / page_path.parent if page_name_counts[page.name] > 1 else out
-        img = cv2.imread(str(page)); gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        img = cv2.imread(str(page))
+        if img is None:
+            raise ValueError(f"Unable to read newspaper page {page_path}.")
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         kept = []
         for x, y, w, h in boxes(gray):  # smallest first
             # a bigger box around an already kept notice is a container, not a notice
@@ -85,6 +99,7 @@ def main(src, out):
                 continue
             big = cv2.resize(gray[y:y+h, x:x+w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             text = pytesseract.image_to_string(big, lang="tel+eng", config="--psm 3")
+            del big
             if not STRONG.search(text) or DROP.search(text):
                 continue
             kept.append((x, y, w, h))
@@ -92,7 +107,7 @@ def main(src, out):
             crop = crop_dir / name
             crop_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(crop), cv2.resize(img[y:y+h, x:x+w], None, fx=3, fy=3, interpolation=cv2.INTER_LANCZOS4))
-            fields = extract(client, crop) if client else None
+            fields = extract(client, crop, prompt) if client else None
             if fields and fields.get("type") == "not_a_notice":
                 crop.unlink()
                 continue
@@ -100,7 +115,10 @@ def main(src, out):
                             "bbox": [x, y, w, h], "image": crop.relative_to(out).as_posix(),
                             "fields": fields, "ocr_text": text})
         print(page.name, len(kept), flush=True)
-    (out / "notices.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+        del img, gray
+    pending = out / "notices.json.tmp"
+    pending.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    pending.replace(out / "notices.json")
 
 if __name__ == "__main__":
     args = sys.argv[1:]

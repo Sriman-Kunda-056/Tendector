@@ -1,45 +1,74 @@
 """Run: python app.py  ->  http://127.0.0.1:8000"""
-import json, os, re, shutil, subprocess, sys, threading, time, zipfile
-from datetime import date, datetime
+import json, logging, os, re, shutil, subprocess, sys, threading, time, zipfile
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 import uvicorn
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-import detect
-
 BASE = Path(__file__).parent
 RUNS = BASE / "data" / "runs"; SETTINGS = BASE / "data" / "settings.json"
 RUNS.mkdir(parents=True, exist_ok=True)
 lock = threading.Lock()  # one paper is read at a time
-app = FastAPI()
+fetch_lock = threading.Lock()
+active_fetches = {}
+logger = logging.getLogger("uvicorn.error")
+IST = timezone(timedelta(hours=5, minutes=30))
+ACTIVE_STATUSES = {"waiting", "downloading", "reading"}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    for path in RUNS.glob("*/run.json"):
+        info = read(path, {})
+        if info.get("status") in ACTIVE_STATUSES:
+            info.update(status="failed", error="The server stopped before this check finished. Start a new check to retry.")
+            write(path, info)
+            logger.warning("Marked interrupted check %s as failed", path.parent.name)
+    if __name__ == "__main__":
+        threading.Thread(target=scheduler, daemon=True).start()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 KEY = BASE / "groq_key.txt"
 if KEY.exists():
     os.environ["GROQ_API_KEY"] = KEY.read_text(encoding="utf-8-sig").strip()
-PROMPT = detect.PROMPT
-
-def use_store_items():
-    detect.PROMPT = PROMPT + "\nStore items: " + ", ".join(settings()["items"])
-
 def read_missing():
     """Extract details for saved notices that have none, without repeating OCR."""
-    from groq import Groq
     with lock:
-        use_store_items()
-        client = Groq()
-        for path in RUNS.glob("*/found/notices.json"):
-            notices = read(path, [])
-            for n in notices:
-                if not (n.get("fields") or {}).get("summary"):
-                    n["fields"] = detect.extract(client, path.parent / n["image"])
-                    write(path, notices)
+        from groq import Groq
+        from detect import extract, store_prompt
+        prompt = store_prompt(", ".join(settings()["items"]))
+        with Groq() as client:
+            for path in RUNS.glob("*/found/notices.json"):
+                notices = read(path, [])
+                for n in notices:
+                    if not (n.get("fields") or {}).get("summary"):
+                        n["fields"] = extract(client, path.parent / n["image"], prompt)
+                        write(path, notices)
 
 def read(path, default):
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except json.JSONDecodeError:
+        logger.warning("Ignoring unreadable JSON in %s", path)
+        return default
 
 def write(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    file = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temp_path = Path(file.name)
+    try:
+        with file:
+            json.dump(value, file, ensure_ascii=False)
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 def sources():
     return read(BASE / "sources.json", {})
@@ -58,11 +87,27 @@ def new_run(source, paper_date):
     write(run / "run.json", info)
     return run, info
 
-def process(run, info):
+def run_stage(command, timeout, **env):
+    result = subprocess.run(
+        command, cwd=BASE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1", **env}, timeout=timeout,
+    )
+    if result.returncode:
+        details = result.stderr.strip().splitlines()
+        if details:
+            logger.error("%s", result.stderr.strip())
+        reason = details[-1] if details else f"Process exited with code {result.returncode}."
+        raise RuntimeError(reason)
+
+
+def process(run, info, fetch_key):
     with lock:
+        def save(**updates):
+            info.update(updates)
+            write(run / "run.json", info)
+
         try:
-            def save(**kw):
-                info.update(kw); write(run / "run.json", info)
+            logger.info("Check %s started for %s %s", run.name, info["source"], info["paper_date"])
             if (run / "upload.zip").exists():
                 with zipfile.ZipFile(run / "upload.zip") as z:
                     z.extractall(run / "pages")
@@ -71,42 +116,58 @@ def process(run, info):
                 cmd = [c.format(date=info["paper_date"], out=str(run / "pages")) for c in sources()[info["source"]]["command"]]
                 if cmd[0] == "python":
                     cmd[0] = sys.executable
-                r = subprocess.run(
-                    cmd, cwd=BASE, capture_output=True, encoding="utf-8", errors="replace",
-                    env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=1800,
-                )
-                if r.returncode:
-                    details = (r.stderr.strip() or r.stdout.strip()).splitlines()
-                    raise RuntimeError(details[-1] if details else "Scraper failed")
+                run_stage(cmd, timeout=1800)
             save(status="reading", pages=len(list((run / "pages").rglob("*FULL.png"))))
-            use_store_items()
-            detect.main(run / "pages", run / "found")
+            logger.info("Check %s started OCR for %s pages", run.name, info["pages"])
+            run_stage(
+                [sys.executable, "-u", "detect.py", str(run / "pages"), str(run / "found")],
+                timeout=3600, TENDER_STORE_ITEMS=", ".join(settings()["items"]), OMP_THREAD_LIMIT="1",
+            )
             save(status="done", found=len(read(run / "found" / "notices.json", [])))
-        except BaseException as e:  # detect.main uses sys.exit
-            save(status="failed", error=str(e))
+            logger.info("Check %s finished with %s notices", run.name, info["found"])
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("Check %s timed out while %s", run.name, info["status"])
+            save(status="failed", error=f"Check timed out while {info['status']} after {exc.timeout // 60} minutes.")
+        except Exception as exc:
+            logger.error("Check %s failed while %s: %s", run.name, info["status"], exc)
+            save(status="failed", error=str(exc))
+        finally:
+            if fetch_key is not None:
+                with fetch_lock:
+                    del active_fetches[fetch_key]
 
-def start(run, info):
-    threading.Thread(target=process, args=(run, info), daemon=True).start()
+def start(run, info, fetch_key=None):
+    threading.Thread(target=process, args=(run, info, fetch_key), daemon=True).start()
 
 def fetch(source, paper_date):
-    start(*new_run(source, paper_date))
+    key = (source, paper_date)
+    with fetch_lock:
+        if key not in active_fetches:
+            run, info = new_run(source, paper_date)
+            active_fetches[key] = run.name
+            start(run, info, key)
+        return active_fetches[key]
 
 def scheduler():
     while True:
-        s = settings(); today = date.today().isoformat()
-        if s["auto"] and s["last_auto"] != today and datetime.now().strftime("%H:%M") >= s["time"]:
+        now = datetime.now(IST)
+        s = settings(); today = now.date().isoformat()
+        if s["auto"] and s["last_auto"] != today and now.strftime("%H:%M") >= s["time"]:
             write(SETTINGS, {**s, "last_auto": today})
             for key in sources():
                 fetch(key, today)
         time.sleep(30)
 
 @app.get("/data")
-def data():
+def data(response: Response):
+    response.headers["Cache-Control"] = "no-store"
     runs, notices, seen = [], [], set()
     words = settings()["items"]
     for path in sorted(RUNS.glob("*/run.json"), reverse=True):
         run, info = path.parent.name, read(path, {})
-        runs.append(info)
+        if not info:
+            continue
+        runs.append({**info, "id": run})
         saved_notices = read(path.parent / "found" / "notices.json", [])
         if not saved_notices:
             continue
@@ -144,11 +205,11 @@ def upload(file: UploadFile, source: str = Form(...), paper_date: date = Form(..
         shutil.copyfileobj(file.file, f)
     start(run, info)
 
-@app.post("/fetch/{source}")
+@app.post("/fetch/{source}", status_code=202)
 def fetch_now(source: str):
     if source not in sources():
         raise HTTPException(404, "Unknown newspaper")
-    fetch(source, date.today().isoformat())
+    return {"id": fetch(source, datetime.now(IST).date().isoformat())}
 
 @app.post("/extract")
 def extract_missing():
@@ -167,5 +228,4 @@ def home():
 app.mount("/files", StaticFiles(directory=RUNS), name="files")
 
 if __name__ == "__main__":
-    threading.Thread(target=scheduler, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=8000)
