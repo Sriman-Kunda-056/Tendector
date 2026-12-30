@@ -4,7 +4,7 @@ Tendector scans the Andhra Pradesh edition of the Eenadu e-paper for tender noti
 
 ![Sources](https://img.shields.io/badge/newspaper_sources-1-2563eb)
 ![OCR languages](https://img.shields.io/badge/OCR_languages-2-7c3aed)
-![Batch size](https://img.shields.io/badge/pages_per_browser_batch-10-0ea5e9)
+![Downloads](https://img.shields.io/badge/downloads-direct_HTTP-0ea5e9)
 ![Extraction](https://img.shields.io/badge/Groq_extraction-optional-2ea44f)
 
 [Open the live Tendector app](https://tendector-app.vercel.app/)
@@ -14,7 +14,7 @@ Tendector scans the Andhra Pradesh edition of the Eenadu e-paper for tender noti
 | Capability | Current implementation |
 | --- | --- |
 | Newspaper input | Eenadu Andhra Pradesh fetch or ZIP upload containing `*FULL.png` pages |
-| Download batching | Up to 10 pages per Chromium session. Each batch is saved before a new session opens. |
+| Downloads | Reads Eenadu's public page list and saves each full-resolution page as soon as its two image layers arrive. |
 | OCR | Tesseract with Telugu and English. OpenCV locates candidate notice boxes. |
 | Structured details | Optional Groq extraction for dates, estimates, eligibility and work descriptions |
 | Verification | View the notice crop and switch to its full-resolution newspaper page |
@@ -41,13 +41,13 @@ Review the page and notice counts for recent checks and see which stage each che
 ## How it works
 
 1. **Fetch or upload.** The fetch endpoint queues the current edition using India Standard Time. ZIP uploads can supply pages for a selected date.
-2. **Download in batches.** Playwright navigates the e-paper viewer. The scraper downloads the original JPG and PNG layers, closes Chromium after each batch, and composites the pairs into full-resolution `*FULL.png` files.
+2. **Download and save each page.** The scraper reads Eenadu's public page list, streams the original JPG and PNG layers to disk, and combines one pair at a time into full-resolution `*FULL.png` files. Temporary network failures are retried per request, and Checks shows the running saved-page count.
 3. **Find notices.** OpenCV locates boxed regions and Tesseract reads Telugu and English text. With `GROQ_API_KEY` configured, Groq can extract structured details from the resulting crops.
 4. **Review results.** Search by text, filter against your store's item list, and shortlist notices in your browser. The API stores original pages, crops and run metadata under `app/data/runs/`.
 
 ## Architecture
 
-The Vercel deployment serves the static Tender Desk interface. Its same-origin rewrites forward API and file requests to the FastAPI service on Render. Render runs Chromium and Tesseract inside the Docker container. The FastAPI app also serves the UI when you run it locally.
+The Vercel deployment serves the static Tender Desk interface. Its same-origin rewrites forward API and file requests to the FastAPI service on Render. Render downloads the pages over HTTP and runs Tesseract inside the Docker container. The FastAPI app also serves the UI when you run it locally.
 
 ## Quick start
 
@@ -55,7 +55,6 @@ Install Python and Tesseract OCR. Make sure `tesseract --list-langs` includes bo
 
 ```sh
 python -m pip install -r app/requirements.txt
-python -m playwright install chromium
 python app/app.py
 ```
 

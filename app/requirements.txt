@@ -4,5 +4,4 @@ python-multipart
 opencv-python
 pytesseract
 groq
-playwright
 Pillow

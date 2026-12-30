@@ -9,9 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY app/requirements.txt ./requirements.txt
-RUN python -m pip install --no-cache-dir -r requirements.txt \
-    && python -m playwright install --with-deps chromium \
-    && rm -rf /var/lib/apt/lists/*
+RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app/app.py app/detect.py app/sources.json ./app/
 COPY app/scrapers/ ./app/scrapers/
